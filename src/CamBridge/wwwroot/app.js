@@ -14,6 +14,16 @@
     startButton: document.getElementById("start-button"),
     disconnectButton: document.getElementById("disconnect-button"),
     lockButton: document.getElementById("lock-button"),
+    libraryAddButton: document.getElementById("library-add-button"),
+    libraryRow: document.getElementById("library-row"),
+    libraryCount: document.getElementById("library-count"),
+    libraryClearButton: document.getElementById("library-clear-button"),
+    libraryGallery: document.getElementById("library-gallery"),
+    frameViewer: document.getElementById("frame-viewer"),
+    frameViewerTitle: document.getElementById("frame-viewer-title"),
+    frameViewerImage: document.getElementById("frame-viewer-image"),
+    frameViewerDeleteButton: document.getElementById("frame-viewer-delete"),
+    frameViewerCloseButton: document.getElementById("frame-viewer-close"),
     lockedFrame: document.getElementById("locked-frame"),
     lockedIndicator: document.getElementById("locked-indicator"),
     torchIndicator: document.getElementById("torch-indicator"),
@@ -35,7 +45,15 @@
     streamBusy: false,
     recording: false,
     lockedFrameUrl: null,
+    lockedBlob: null,
+    pendingAddBlob: null,
+    libraryIds: [],
+    libraryFrames: new Map(),
+    viewerFrameId: null,
     locking: false,
+    lockedFrameAdded: false,
+    libraryCount: 0,
+    libraryCapacity: 50,
     connected: false,
     endedByUser: false
   };
@@ -194,7 +212,9 @@
     showMessage("Connected. The PC can now use this camera.");
     setVisible(elements.disconnectButton, true);
     setVisible(elements.lockButton, true);
+    setVisible(elements.libraryRow, true);
     setVisible(elements.hint, true);
+    renderLibrary();
 
     sendJson({ type: "hello", userAgent: navigator.userAgent, capabilities: state.capabilities });
     state.pingTimer = setInterval(() => sendJson({ type: "ping" }), PING_INTERVAL_MS);
@@ -226,6 +246,15 @@
     state.socket = null;
     setVisible(elements.disconnectButton, false);
     setVisible(elements.lockButton, false);
+    setVisible(elements.libraryAddButton, false);
+    setVisible(elements.libraryRow, false);
+    closeFrameViewer();
+    state.libraryFrames.forEach((url) => URL.revokeObjectURL(url));
+    state.libraryFrames.clear();
+    state.pendingAddBlob = null;
+    state.libraryIds = [];
+    state.libraryCount = 0;
+    renderLibrary();
     setVisible(elements.hint, false);
     setVisible(elements.torchIndicator, false);
   }
@@ -301,8 +330,139 @@
       case "record":
         handleRecord(message);
         break;
+      case "library":
+        handleLibrary(message);
+        break;
       default:
         break;
+    }
+  }
+
+  function renderLibrary() {
+    elements.libraryCount.textContent = "Library: " + state.libraryCount + "/" + state.libraryCapacity;
+    elements.libraryClearButton.disabled = state.libraryCount === 0;
+    elements.libraryAddButton.disabled = state.lockedFrameAdded;
+    renderGallery();
+  }
+
+  function renderGallery() {
+    elements.libraryGallery.replaceChildren();
+    const visible = state.connected && state.libraryIds.length > 0;
+    setVisible(elements.libraryGallery, visible);
+    if (!visible) {
+      return;
+    }
+
+    state.libraryIds.forEach((id) => {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "library-tile";
+      const url = state.libraryFrames.get(id);
+      if (url) {
+        const image = document.createElement("img");
+        image.src = url;
+        image.alt = "Frame #" + id;
+        tile.appendChild(image);
+      } else {
+        const placeholder = document.createElement("span");
+        placeholder.className = "library-tile-placeholder";
+        placeholder.textContent = "#" + id;
+        tile.appendChild(placeholder);
+      }
+
+      const label = document.createElement("span");
+      label.className = "library-tile-label";
+      label.textContent = "#" + id;
+      tile.appendChild(label);
+      tile.addEventListener("click", () => openFrameViewer(id));
+      elements.libraryGallery.appendChild(tile);
+    });
+  }
+
+  function openFrameViewer(id) {
+    state.viewerFrameId = id;
+    elements.frameViewerTitle.textContent = "Frame #" + id;
+    const url = state.libraryFrames.get(id);
+    if (url) {
+      elements.frameViewerImage.src = url;
+    } else {
+      elements.frameViewerImage.removeAttribute("src");
+    }
+
+    setVisible(elements.frameViewer, true);
+  }
+
+  function closeFrameViewer() {
+    state.viewerFrameId = null;
+    elements.frameViewerImage.removeAttribute("src");
+    setVisible(elements.frameViewer, false);
+  }
+
+  function deleteViewedFrame() {
+    if (state.viewerFrameId !== null) {
+      sendJson({ type: "libraryRemove", id: state.viewerFrameId });
+    }
+
+    closeFrameViewer();
+  }
+
+  function onFrameViewerClick(event) {
+    if (event.target === elements.frameViewer || event.target.classList.contains("frame-viewer-panel")) {
+      closeFrameViewer();
+    }
+  }
+
+  function handleLibrary(message) {
+    state.libraryCount = Number(message.count) || 0;
+    state.libraryCapacity = Number(message.capacity) || state.libraryCapacity;
+    state.libraryIds = Array.isArray(message.ids) ? message.ids.filter((id) => Number.isInteger(id)) : [];
+
+    const known = new Set(state.libraryIds);
+    state.libraryFrames.forEach((url, id) => {
+      if (!known.has(id)) {
+        URL.revokeObjectURL(url);
+        state.libraryFrames.delete(id);
+      }
+    });
+
+    const pendingBlob = state.pendingAddBlob;
+    const isAddReply = message.added === true || Boolean(message.notice);
+    if (isAddReply) {
+      state.pendingAddBlob = null;
+    }
+
+    if (Number.isInteger(message.addedId) && pendingBlob && known.has(message.addedId) && !state.libraryFrames.has(message.addedId)) {
+      state.libraryFrames.set(message.addedId, URL.createObjectURL(pendingBlob));
+    }
+
+    if (state.viewerFrameId !== null && !known.has(state.viewerFrameId)) {
+      closeFrameViewer();
+    }
+
+    if (message.added === true && pendingBlob && pendingBlob === state.lockedBlob) {
+      state.lockedFrameAdded = true;
+    }
+
+    renderLibrary();
+    if (message.added === true) {
+      showMessage("Frame added to the library (" + state.libraryCount + "/" + state.libraryCapacity + "). Unlock to capture the next one.");
+    } else if (message.notice) {
+      showMessage(message.notice);
+    }
+  }
+
+  function addToLibrary() {
+    if (!state.lockedBlob || state.lockedFrameAdded || state.pendingAddBlob) {
+      return;
+    }
+
+    state.pendingAddBlob = state.lockedBlob;
+    sendJson({ type: "libraryAdd" });
+  }
+
+  function clearLibrary() {
+    if (window.confirm("Clear the library?")) {
+      sendJson({ type: "libraryClear" });
     }
   }
 
@@ -402,12 +562,16 @@
   }
 
   function showLockedFrame(blob) {
+    state.lockedBlob = blob;
     state.lockedFrameUrl = URL.createObjectURL(blob);
     elements.lockedFrame.src = state.lockedFrameUrl;
     setVisible(elements.lockedFrame, true);
     setVisible(elements.lockedIndicator, true);
     elements.lockButton.textContent = "Unlock";
     elements.lockButton.classList.add("is-locked");
+    state.lockedFrameAdded = false;
+    setVisible(elements.libraryAddButton, true);
+    renderLibrary();
   }
 
   function clearLockedFrame() {
@@ -416,11 +580,14 @@
     }
 
     state.lockedFrameUrl = null;
+    state.lockedBlob = null;
     elements.lockedFrame.removeAttribute("src");
     setVisible(elements.lockedFrame, false);
     setVisible(elements.lockedIndicator, false);
     elements.lockButton.textContent = "Lock frame";
     elements.lockButton.classList.remove("is-locked");
+    state.lockedFrameAdded = false;
+    setVisible(elements.libraryAddButton, false);
   }
 
   async function applyAdvancedConstraint(constraint) {
@@ -563,6 +730,11 @@
     elements.startButton.addEventListener("click", startCamera);
     elements.disconnectButton.addEventListener("click", disconnect);
     elements.lockButton.addEventListener("click", toggleLock);
+    elements.libraryAddButton.addEventListener("click", addToLibrary);
+    elements.libraryClearButton.addEventListener("click", clearLibrary);
+    elements.frameViewerDeleteButton.addEventListener("click", deleteViewedFrame);
+    elements.frameViewerCloseButton.addEventListener("click", closeFrameViewer);
+    elements.frameViewer.addEventListener("click", onFrameViewerClick);
     elements.video.addEventListener("click", () => elements.video.play().catch(() => undefined));
     document.addEventListener("visibilitychange", onVisibilityChange);
 

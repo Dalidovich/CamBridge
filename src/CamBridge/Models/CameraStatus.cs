@@ -10,4 +10,5 @@ public sealed record CameraStatus(
     double? Zoom,
     bool Streaming,
     bool FrameLocked,
-    DateTimeOffset? FrameLockedAt);
+    DateTimeOffset? FrameLockedAt,
+    int LibraryCount);

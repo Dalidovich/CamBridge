@@ -10,7 +10,9 @@ Portable Windows console app that turns a phone camera into a camera for local a
    - MCP (Streamable HTTP): `http://127.0.0.1:8780/mcp`
    - REST: `http://127.0.0.1:8780/api` (`status`, `snapshot`, `stream`, `torch`, `zoom`, `clip`)
 
-**Lock frame** on the phone freezes the current frame: until **Unlock**, `snapshot`, `capture_frames` and `stream` return only the locked frame, while `torch`, `zoom` and `clip` fail (REST `423 Locked`). `status` reports `frameLocked` and `frameLockedAt`.
+**Lock frame** on the phone freezes the current frame: until **Unlock**, `snapshot`, `capture_frames` and `stream` return only the locked frame, while `torch`, `zoom` and `clip` fail (REST `423 Locked`). `status` reports `frameLocked`, `frameLockedAt` and `libraryCount`.
+
+**Frame library**: while a frame is locked, **Add to library** on the phone stores it in memory (up to 50 frames, stable ids starting at 1). Unlock, lock another frame and repeat. The phone shows a thumbnail gallery of the library (frames are kept locally on the phone, the server sends only ids); tap a thumbnail to view it large and **Delete** that frame, or use **Clear library** to remove all. Frames deleted via MCP disappear from the gallery too. Frames are never written to disk and are dropped when the phone disconnects. MCP tools: `list_library` (all frames as images with captions), `get_library_frame` (one frame by id), `delete_library_frame` (delete by id), `clear_library` (remove all).
 
 Keys: `D` disconnects the phone and shows a new QR code, `Q` quits.
 

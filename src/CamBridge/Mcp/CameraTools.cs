@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using CamBridge.Configuration;
 using CamBridge.Exceptions;
+using CamBridge.Models;
 using CamBridge.Services;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -24,7 +25,7 @@ public sealed class CameraTools
     }
 
     [McpServerTool(Name = "get_status", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Returns the CamBridge phone camera status as JSON: whether a phone is connected, its user agent, IP address, connection time, camera capabilities (torch, zoom range, resolution, recording formats), current torch state and zoom value, and whether the user has locked a frame on the phone (frameLocked, frameLockedAt).")]
+    [Description("Returns the CamBridge phone camera status as JSON: whether a phone is connected, its user agent, IP address, connection time, camera capabilities (torch, zoom range, resolution, recording formats), current torch state and zoom value, and whether the user has locked a frame on the phone (frameLocked, frameLockedAt), and how many frames are in the frame library (libraryCount).")]
     public CallToolResult GetStatus()
     {
         var json = JsonSerializer.Serialize(camera.GetStatus(), StatusSerializerOptions);
@@ -130,6 +131,70 @@ public sealed class CameraTools
             };
         });
     }
+
+    [McpServerTool(Name = "list_library", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("Returns every frame in the frame library as JPEG images, each preceded by a caption with its id and lock time. The library is filled by the user on the phone (Lock frame, then Add to library), is kept only in memory while the phone stays connected, holds at most 50 frames, and frame ids are stable: deleting a frame does not renumber the others.")]
+    public Task<CallToolResult> ListLibrary()
+    {
+        return ExecuteAsync(() =>
+        {
+            var frames = camera.GetLibrary();
+            if (frames.Count == 0)
+            {
+                return Task.FromResult(Text("The frame library is empty. The user adds frames on the phone: Lock frame, then Add to library."));
+            }
+
+            var content = new List<ContentBlock>(frames.Count * 2);
+            foreach (var frame in frames)
+            {
+                content.Add(new TextContentBlock { Text = Caption(frame) });
+                content.Add(ImageContentBlock.FromBytes(frame.Data, "image/jpeg"));
+            }
+
+            return Task.FromResult(new CallToolResult { Content = content });
+        });
+    }
+
+    [McpServerTool(Name = "get_library_frame", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("Returns a single frame from the frame library as a JPEG image with a caption. The library is filled by the user on the phone, is kept only in memory while the phone stays connected, holds at most 50 frames, and frame ids are stable. Use list_library to see the available ids.")]
+    public Task<CallToolResult> GetLibraryFrame(
+        [Description("Id of the library frame, as shown in the caption returned by list_library.")] int id)
+    {
+        return ExecuteAsync(() =>
+        {
+            var frame = camera.GetLibraryFrame(id);
+            return Task.FromResult(new CallToolResult
+            {
+                Content = [new TextContentBlock { Text = Caption(frame) }, ImageContentBlock.FromBytes(frame.Data, "image/jpeg")]
+            });
+        });
+    }
+
+    [McpServerTool(Name = "delete_library_frame", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Deletes one frame from the frame library by id. The library is filled by the user on the phone, is kept only in memory while the phone stays connected, holds at most 50 frames, and frame ids are stable: the remaining frames keep their ids.")]
+    public Task<CallToolResult> DeleteLibraryFrame(
+        [Description("Id of the library frame to delete.")] int id)
+    {
+        return ExecuteAsync(() =>
+        {
+            camera.DeleteLibraryFrame(id);
+            var remaining = camera.GetLibrary().Count;
+            return Task.FromResult(Text($"Deleted frame #{id}. {remaining} frame(s) remain in the library."));
+        });
+    }
+
+    [McpServerTool(Name = "clear_library", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Removes all frames from the frame library. The library is filled by the user on the phone, is kept only in memory while the phone stays connected, and holds at most 50 frames.")]
+    public Task<CallToolResult> ClearLibrary()
+    {
+        return ExecuteAsync(() =>
+        {
+            var removed = camera.ClearLibrary();
+            return Task.FromResult(Text($"Removed {removed} frames from the library."));
+        });
+    }
+
+    private static string Caption(LibraryFrame frame) => $"Frame #{frame.Id}, locked at {frame.LockedAt:yyyy-MM-dd HH:mm:ss}";
 
     private static async Task<CallToolResult> ExecuteAsync(Func<Task<CallToolResult>> action)
     {

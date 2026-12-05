@@ -25,7 +25,7 @@ public sealed class CameraService
         var session = sessions.Current;
         if (session is null)
         {
-            return new CameraStatus(false, null, null, null, null, false, null, false, false, null);
+            return new CameraStatus(false, null, null, null, null, false, null, false, false, null, 0);
         }
 
         var lockedAt = session.Frames.LockedAt;
@@ -39,10 +39,28 @@ public sealed class CameraService
             session.ZoomValue,
             session.Frames.IsActive,
             lockedAt is not null,
-            lockedAt);
+            lockedAt,
+            session.Library.Count);
     }
 
     public DateTimeOffset? FrameLockedAt => sessions.Current?.Frames.LockedAt;
+
+    public IReadOnlyList<LibraryFrame> GetLibrary() => RequireSession().Library.GetAll();
+
+    public LibraryFrame GetLibraryFrame(int id) =>
+        RequireSession().Library.Get(id) ?? throw MissingLibraryFrame(id);
+
+    public void DeleteLibraryFrame(int id)
+    {
+        if (!RequireSession().Library.Remove(id))
+        {
+            throw MissingLibraryFrame(id);
+        }
+    }
+
+    public int ClearLibrary() => RequireSession().Library.Clear();
+
+    private static PhoneCommandException MissingLibraryFrame(int id) => new($"Library frame #{id} does not exist.");
 
     public async Task<MediaPayload> TakeSnapshotAsync(double? quality, int? maxWidth, CancellationToken cancellationToken)
     {

@@ -31,11 +31,28 @@
     <div class="actions">
       <button id="start-button" class="button button-primary" type="button" hidden>Start camera</button>
       <button id="lock-button" class="button button-lock" type="button" hidden>Lock frame</button>
+      <button id="library-add-button" class="button button-library" type="button" hidden>Add to library</button>
+      <div id="library-row" class="library-row" hidden>
+        <span id="library-count" class="library-count">Library: 0/50</span>
+        <button id="library-clear-button" class="button button-small" type="button" disabled>Clear library</button>
+      </div>
+      <div id="library-gallery" class="library-gallery" hidden></div>
       <button id="disconnect-button" class="button button-danger" type="button" hidden>Disconnect</button>
     </div>
 
     <p id="hint" class="hint" hidden>Keep this page open and the screen on.</p>
   </main>
+
+  <div id="frame-viewer" class="frame-viewer" hidden>
+    <div class="frame-viewer-panel">
+      <h2 id="frame-viewer-title" class="frame-viewer-title">Frame</h2>
+      <img id="frame-viewer-image" class="frame-viewer-image" alt="Library frame">
+      <div class="frame-viewer-actions">
+        <button id="frame-viewer-delete" class="button button-danger" type="button">Delete</button>
+        <button id="frame-viewer-close" class="button button-small" type="button">Close</button>
+      </div>
+    </div>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>

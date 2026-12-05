@@ -25,6 +25,7 @@ public sealed class PhoneSession
         Ip = ip;
         UserAgent = userAgent;
         ConnectedAt = DateTimeOffset.Now;
+        Library.Changed += OnLibraryChanged;
     }
 
     public Guid Id { get; } = Guid.NewGuid();
@@ -43,6 +44,8 @@ public sealed class PhoneSession
 
     public FrameStream Frames { get; } = new();
 
+    public FrameLibrary Library { get; } = new();
+
     public async Task RunAsync()
     {
         try
@@ -55,6 +58,7 @@ public sealed class PhoneSession
         finally
         {
             Frames.Complete();
+            Library.Complete();
             FailPendingRequests();
             if (socket.State != WebSocketState.Closed)
             {
@@ -251,9 +255,19 @@ public sealed class PhoneSession
                         await ApplyStreamAsync(effective);
                     }
 
+                    await SendLibraryStateAsync(false, null, null);
                     break;
                 case "unlock":
                     Frames.Unlock();
+                    break;
+                case "libraryAdd":
+                    await HandleLibraryAddAsync();
+                    break;
+                case "libraryRemove":
+                    await HandleLibraryRemoveAsync(root);
+                    break;
+                case "libraryClear":
+                    Library.Clear();
                     break;
                 case "result":
                     var id = PhoneMessageCodec.ReadString(root, "id");
@@ -264,6 +278,65 @@ public sealed class PhoneSession
 
                     break;
             }
+        }
+    }
+
+    private async Task HandleLibraryAddAsync()
+    {
+        var locked = Frames.LockedFrame;
+        var lockedAt = Frames.LockedAt;
+        if (locked is null || lockedAt is null)
+        {
+            await SendLibraryStateAsync(false, "No frame is locked.", null);
+            return;
+        }
+
+        var result = Library.TryAdd(locked, lockedAt.Value);
+        switch (result.Outcome)
+        {
+            case LibraryAddOutcome.Added:
+                await SendLibraryStateAsync(true, null, result.Frame?.Id);
+                break;
+            case LibraryAddOutcome.AlreadyAdded:
+                await SendLibraryStateAsync(false, "This frame is already in the library.", null);
+                break;
+            default:
+                await SendLibraryStateAsync(false, $"The library is full ({FrameLibrary.Capacity} frames).", null);
+                break;
+        }
+    }
+
+    private async Task HandleLibraryRemoveAsync(JsonElement root)
+    {
+        if (!root.TryGetProperty("id", out var idElement)
+            || idElement.ValueKind != JsonValueKind.Number
+            || !idElement.TryGetInt32(out var id))
+        {
+            return;
+        }
+
+        if (!Library.Remove(id))
+        {
+            await SendLibraryStateAsync(false, $"Frame #{id} is not in the library.", null);
+        }
+    }
+
+    private Task SendLibraryStateAsync(bool added, string? notice, int? addedId)
+    {
+        var ids = Library.GetAll().Select(frame => frame.Id).ToArray();
+        return SendAsync(
+            new { type = "library", count = ids.Length, capacity = FrameLibrary.Capacity, ids, addedId, added, notice },
+            CancellationToken.None);
+    }
+
+    private async void OnLibraryChanged()
+    {
+        try
+        {
+            await SendLibraryStateAsync(false, null, null);
+        }
+        catch (Exception ex) when (ex is PhoneNotConnectedException or OperationCanceledException or WebSocketException or ObjectDisposedException)
+        {
         }
     }
 

@@ -16,6 +16,7 @@ public static class MediaLimits
     public const int MaxIntervalMs = 10000;
     public const int DefaultCaptureWidth = 1280;
     public const int DefaultCaptureIntervalMs = 1000;
+    public const int LibraryCapacity = 50;
 
     public static double ClampQuality(double? value, double fallback)
     {
