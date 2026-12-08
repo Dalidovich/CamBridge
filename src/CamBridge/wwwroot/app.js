@@ -5,6 +5,8 @@
   const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
   const LOCK_JPEG_QUALITY = 0.92;
   const RECORD_MIME_CANDIDATES = ["video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const CAMERA_STORAGE_KEY = "cambridge.cameraId";
+  const FOCUS_RING_MS = 900;
 
   const elements = {
     status: document.getElementById("status"),
@@ -28,7 +30,11 @@
     lockedIndicator: document.getElementById("locked-indicator"),
     torchIndicator: document.getElementById("torch-indicator"),
     recordingIndicator: document.getElementById("recording-indicator"),
-    streamingIndicator: document.getElementById("streaming-indicator")
+    streamingIndicator: document.getElementById("streaming-indicator"),
+    focusRing: document.getElementById("focus-ring"),
+    autoFocusButton: document.getElementById("autofocus-button"),
+    cameraRow: document.getElementById("camera-row"),
+    cameraSelect: document.getElementById("camera-select")
   };
 
   const token = new URLSearchParams(window.location.search).get("t");
@@ -55,7 +61,12 @@
     libraryCount: 0,
     libraryCapacity: 50,
     connected: false,
-    endedByUser: false
+    endedByUser: false,
+    focusModes: [],
+    focusPinned: false,
+    focusRingTimer: null,
+    cameraDevices: [],
+    switchingCamera: false
   };
 
   function setStatus(text, kind) {
@@ -124,10 +135,7 @@
     showMessage("Waiting for camera permission...");
 
     try {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false
-      });
+      await attachStream(await openPreferredStream(readSavedCameraId()));
     } catch (error) {
       setStatus("Camera error", "error");
       showMessage(describeCameraError(error));
@@ -135,8 +143,39 @@
       return;
     }
 
-    state.track = state.mediaStream.getVideoTracks()[0];
-    elements.video.srcObject = state.mediaStream;
+    await refreshCameraList();
+    connect();
+  }
+
+  function buildVideoConstraints(deviceId) {
+    const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    return deviceId
+      ? Object.assign({ deviceId: { exact: deviceId } }, size)
+      : Object.assign({ facingMode: { ideal: "environment" } }, size);
+  }
+
+  function openCameraStream(deviceId) {
+    return navigator.mediaDevices.getUserMedia({ video: buildVideoConstraints(deviceId), audio: false });
+  }
+
+  async function openPreferredStream(savedDeviceId) {
+    if (savedDeviceId) {
+      try {
+        return await openCameraStream(savedDeviceId);
+      } catch (error) {
+        if (error && (error.name === "NotAllowedError" || error.name === "SecurityError")) {
+          throw error;
+        }
+      }
+    }
+
+    return openCameraStream(null);
+  }
+
+  async function attachStream(stream) {
+    state.mediaStream = stream;
+    state.track = stream.getVideoTracks()[0];
+    elements.video.srcObject = stream;
     try {
       await elements.video.play();
     } catch (error) {
@@ -144,8 +183,233 @@
     }
 
     await waitForVideoDimensions();
+    await enableContinuousFocus();
     state.capabilities = readCapabilities(state.track);
-    connect();
+  }
+
+  function readSavedCameraId() {
+    try {
+      return window.localStorage.getItem(CAMERA_STORAGE_KEY);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveCameraId(deviceId) {
+    try {
+      window.localStorage.setItem(CAMERA_STORAGE_KEY, deviceId);
+    } catch (error) {
+      return;
+    }
+  }
+
+  function currentDeviceId() {
+    const settings = state.track && typeof state.track.getSettings === "function" ? state.track.getSettings() || {} : {};
+    return settings.deviceId || "";
+  }
+
+  async function refreshCameraList() {
+    let devices = [];
+    try {
+      devices = typeof navigator.mediaDevices.enumerateDevices === "function" ? await navigator.mediaDevices.enumerateDevices() : [];
+    } catch (error) {
+      devices = [];
+    }
+
+    const facingRank = { Back: 0, Front: 2 };
+    state.cameraDevices = devices
+      .filter((device) => device.kind === "videoinput" && device.deviceId)
+      .map((device, index) => ({ id: device.deviceId, label: device.label || "", facing: detectFacing(device.label), order: index }))
+      .sort((left, right) => ((facingRank[left.facing] ?? 1) - (facingRank[right.facing] ?? 1)) || (left.order - right.order));
+    renderCameraSelect();
+  }
+
+  function detectFacing(label) {
+    const match = /facing (back|front)/i.exec(label || "");
+    if (!match) {
+      return null;
+    }
+
+    return match[1].toLowerCase() === "back" ? "Back" : "Front";
+  }
+
+  function describeCameras(cameras) {
+    const counters = {};
+    return cameras.map((camera, index) => {
+      if (!camera.facing) {
+        return camera.label || "Camera " + (index + 1);
+      }
+
+      counters[camera.facing] = (counters[camera.facing] || 0) + 1;
+      return camera.facing + " camera " + counters[camera.facing];
+    });
+  }
+
+  function renderCameraSelect() {
+    const names = describeCameras(state.cameraDevices);
+    elements.cameraSelect.replaceChildren(...state.cameraDevices.map((camera, index) => {
+      const option = document.createElement("option");
+      option.value = camera.id;
+      option.textContent = names[index];
+      return option;
+    }));
+    elements.cameraSelect.value = currentDeviceId();
+    setVisible(elements.cameraRow, state.connected && state.cameraDevices.length > 1);
+    updateCameraSelectState();
+  }
+
+  function updateCameraSelectState() {
+    elements.cameraSelect.disabled = state.recording || state.switchingCamera;
+  }
+
+  async function switchCamera() {
+    const deviceId = elements.cameraSelect.value;
+    const previousId = currentDeviceId();
+    if (!deviceId || deviceId === previousId || state.switchingCamera || state.recording) {
+      elements.cameraSelect.value = previousId;
+      return;
+    }
+
+    state.switchingCamera = true;
+    updateCameraSelectState();
+    showMessage("Switching lens...");
+    setVisible(elements.torchIndicator, false);
+    stopCamera();
+
+    try {
+      await attachStream(await openCameraStream(deviceId));
+      saveCameraId(deviceId);
+      showMessage("Lens switched.");
+    } catch (error) {
+      showMessage(describeCameraError(error));
+      try {
+        await attachStream(await openCameraStream(previousId || null));
+      } catch (fallbackError) {
+        showMessage(describeCameraError(fallbackError));
+      }
+    } finally {
+      state.switchingCamera = false;
+    }
+
+    if (!state.connected) {
+      stopCamera();
+      return;
+    }
+
+    if (state.track) {
+      sendJson({ type: "hello", userAgent: navigator.userAgent, capabilities: state.capabilities });
+    }
+
+    renderCameraSelect();
+  }
+
+  function readFocusModes(track) {
+    try {
+      const raw = track && typeof track.getCapabilities === "function" ? track.getCapabilities() || {} : {};
+      return Array.isArray(raw.focusMode) ? raw.focusMode : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function setFocusPinned(pinned) {
+    state.focusPinned = pinned;
+    setVisible(elements.autoFocusButton, pinned);
+  }
+
+  async function enableContinuousFocus() {
+    setFocusPinned(false);
+    state.focusModes = readFocusModes(state.track);
+    if (!state.focusModes.includes("continuous")) {
+      return;
+    }
+
+    try {
+      await applyAdvancedConstraint({ focusMode: "continuous" });
+    } catch (error) {
+      state.focusModes = state.focusModes.filter((mode) => mode !== "continuous");
+    }
+  }
+
+  function pickTapFocusMode() {
+    if (state.focusModes.includes("single-shot")) {
+      return "single-shot";
+    }
+
+    return state.focusModes.includes("continuous") ? "continuous" : null;
+  }
+
+  function toVideoPoint(event) {
+    const video = elements.video;
+    if (!video.videoWidth || !video.videoHeight) {
+      return null;
+    }
+
+    const rect = video.getBoundingClientRect();
+    const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+    const shownWidth = video.videoWidth * scale;
+    const shownHeight = video.videoHeight * scale;
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+    const x = (offsetX - (rect.width - shownWidth) / 2) / shownWidth;
+    const y = (offsetY - (rect.height - shownHeight) / 2) / shownHeight;
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      return null;
+    }
+
+    return { x: x, y: y, offsetX: offsetX, offsetY: offsetY };
+  }
+
+  function showFocusRing(offsetX, offsetY) {
+    const ring = elements.focusRing;
+    clearTimeout(state.focusRingTimer);
+    ring.style.left = offsetX + "px";
+    ring.style.top = offsetY + "px";
+    ring.classList.remove("is-active");
+    setVisible(ring, true);
+    void ring.offsetWidth;
+    ring.classList.add("is-active");
+    state.focusRingTimer = setTimeout(() => setVisible(ring, false), FOCUS_RING_MS);
+  }
+
+  async function onPreviewTap(event) {
+    elements.video.play().catch(() => undefined);
+    if (!state.track || state.switchingCamera) {
+      return;
+    }
+
+    const point = toVideoPoint(event);
+    if (!point) {
+      return;
+    }
+
+    const mode = pickTapFocusMode();
+    if (!mode) {
+      showMessage("Tap-to-focus is not supported by this lens.");
+      return;
+    }
+
+    showFocusRing(point.offsetX, point.offsetY);
+    try {
+      await applyAdvancedConstraint({ focusMode: mode, pointsOfInterest: [{ x: point.x, y: point.y }] });
+      setFocusPinned(mode === "single-shot");
+    } catch (error) {
+      showMessage("Could not focus: " + (error.message || String(error)));
+    }
+  }
+
+  async function resetAutoFocus() {
+    setFocusPinned(false);
+    if (!state.track || !state.focusModes.includes("continuous")) {
+      return;
+    }
+
+    try {
+      await applyAdvancedConstraint({ focusMode: "continuous", pointsOfInterest: [{ x: 0.5, y: 0.5 }] });
+      showMessage("Continuous autofocus is on.");
+    } catch (error) {
+      showMessage("Could not enable autofocus: " + (error.message || String(error)));
+    }
   }
 
   function waitForVideoDimensions() {
@@ -214,6 +478,7 @@
     setVisible(elements.lockButton, true);
     setVisible(elements.libraryRow, true);
     setVisible(elements.hint, true);
+    renderCameraSelect();
     renderLibrary();
 
     sendJson({ type: "hello", userAgent: navigator.userAgent, capabilities: state.capabilities });
@@ -257,6 +522,8 @@
     renderLibrary();
     setVisible(elements.hint, false);
     setVisible(elements.torchIndicator, false);
+    setVisible(elements.cameraRow, false);
+    setFocusPinned(false);
   }
 
   function stopCamera() {
@@ -664,6 +931,7 @@
     const chunks = [];
     const seconds = Math.min(30, Math.max(1, Number(message.seconds) || 1));
     state.recording = true;
+    updateCameraSelectState();
     setVisible(elements.recordingIndicator, true);
 
     recorder.addEventListener("dataavailable", (event) => {
@@ -674,6 +942,7 @@
 
     recorder.addEventListener("stop", () => {
       state.recording = false;
+      updateCameraSelectState();
       setVisible(elements.recordingIndicator, false);
       const type = (recorder.mimeType || mimeType || "video/webm").split(";")[0];
       if (chunks.length === 0) {
@@ -686,6 +955,7 @@
 
     recorder.addEventListener("error", (event) => {
       state.recording = false;
+      updateCameraSelectState();
       setVisible(elements.recordingIndicator, false);
       sendResult(message.id, false, event.error ? event.error.message : "Recording failed.");
     });
@@ -735,7 +1005,9 @@
     elements.frameViewerDeleteButton.addEventListener("click", deleteViewedFrame);
     elements.frameViewerCloseButton.addEventListener("click", closeFrameViewer);
     elements.frameViewer.addEventListener("click", onFrameViewerClick);
-    elements.video.addEventListener("click", () => elements.video.play().catch(() => undefined));
+    elements.video.addEventListener("click", onPreviewTap);
+    elements.autoFocusButton.addEventListener("click", resetAutoFocus);
+    elements.cameraSelect.addEventListener("change", switchCamera);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     if (!token) {

@@ -18,6 +18,8 @@
     <section class="preview">
       <video id="preview" playsinline muted autoplay></video>
       <img id="locked-frame" class="locked-frame" alt="Locked frame" hidden>
+      <div id="focus-ring" class="focus-ring" hidden></div>
+      <button id="autofocus-button" class="preview-button" type="button" hidden>Auto focus</button>
       <div class="indicators">
         <span id="locked-indicator" class="badge badge-locked" hidden>Frame locked</span>
         <span id="torch-indicator" class="badge badge-torch" hidden>Torch on</span>
@@ -30,6 +32,10 @@
 
     <div class="actions">
       <button id="start-button" class="button button-primary" type="button" hidden>Start camera</button>
+      <label id="camera-row" class="camera-row" hidden>
+        <span class="camera-label">Lens</span>
+        <select id="camera-select" class="camera-select"></select>
+      </label>
       <button id="lock-button" class="button button-lock" type="button" hidden>Lock frame</button>
       <button id="library-add-button" class="button button-library" type="button" hidden>Add to library</button>
       <div id="library-row" class="library-row" hidden>
@@ -40,7 +46,7 @@
       <button id="disconnect-button" class="button button-danger" type="button" hidden>Disconnect</button>
     </div>
 
-    <p id="hint" class="hint" hidden>Keep this page open and the screen on.</p>
+    <p id="hint" class="hint" hidden>Tap the preview to focus. Keep this page open and the screen on.</p>
   </main>
 
   <div id="frame-viewer" class="frame-viewer" hidden>

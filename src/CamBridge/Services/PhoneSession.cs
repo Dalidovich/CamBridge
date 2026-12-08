@@ -249,6 +249,8 @@ public sealed class PhoneSession
                     break;
                 case "hello":
                     Capabilities = PhoneMessageCodec.ParseCapabilities(root);
+                    TorchOn = false;
+                    ZoomValue = null;
                     var effective = Frames.Effective;
                     if (effective is not null)
                     {
