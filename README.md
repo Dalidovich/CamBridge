@@ -2,6 +2,26 @@
 
 Portable Windows console app that turns a phone camera into a camera for local agents on the PC.
 
+## Screenshots
+
+### PC console
+
+On start CamBridge prints a pairing QR code, the pairing URLs and the agent endpoints. A connected phone is reported in green.
+
+![CamBridge console with the pairing QR code](docs/screenshots/console.png)
+
+### Phone page
+
+| Ready to pair | Connected | Locked frame and library | Library frame viewer |
+|:---:|:---:|:---:|:---:|
+| ![Phone page before the camera starts](docs/screenshots/phone-ready.png) | ![Phone page with the live preview](docs/screenshots/phone-connected.png) | ![Locked frame with three frames in the library](docs/screenshots/phone-locked-library.png) | ![A library frame opened in the viewer](docs/screenshots/phone-frame-viewer.png) |
+
+### What the agent gets
+
+`GET http://127.0.0.1:8780/api/snapshot` (or the MCP `take_snapshot` tool) returns the current frame as JPEG:
+
+![Snapshot returned by the REST API](docs/screenshots/api-snapshot.jpg)
+
 ## Usage
 
 1. Run `CamBridge.exe`. It prints a QR code and a pairing URL.
